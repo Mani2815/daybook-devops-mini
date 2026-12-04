@@ -1,0 +1,9 @@
+groups:
+  - name: availability
+    rules:
+      - alert: MiniApiUnavailable
+        expr: (sum(up{job="mini-api"}) == 0) or absent(up{job="mini-api"})
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: No API replica has a successful scrape.

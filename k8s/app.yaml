@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: mini-api}
+  template:
+    metadata:
+      labels: {app: mini-api}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: api
+          image: devops-mini:local
+          imagePullPolicy: IfNotPresent
+          env: [{name: TASK_STORE, value: "http://task-store:8081"}]
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 20m, memory: 24Mi}
+            limits: {cpu: 250m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: {app: mini-api}
+  ports: [{port: 8080, targetPort: http}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-pods
+spec:
+  clusterIP: None
+  selector: {app: mini-api}
+  ports: [{port: 8080, targetPort: http}]

@@ -1,0 +1,84 @@
+name: Test and deliver
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest -v
+      - run: docker build --build-arg REVISION="$GITHUB_SHA" -t "devops-mini:$GITHUB_SHA" .
+      - uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: mini
+      - run: kind load docker-image "devops-mini:$GITHUB_SHA" --name mini
+      - run: kubectl apply -f namespace.yaml
+      - run: bash scripts/deploy.sh "devops-mini:$GITHUB_SHA"
+      - run: python3 scripts/verify.py "$GITHUB_SHA"
+      - if: failure()
+        run: kubectl -n devops-mini get pods,events || true
+      - if: github.event_name == 'push'
+        run: docker save "devops-mini:$GITHUB_SHA" | gzip > image.tar.gz
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-image
+          path: image.tar.gz
+          retention-days: 1
+
+  publish:
+    needs: integration
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      contents: read
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-image
+      - id: publish
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          docker load -i image.tar.gz
+          docker tag "devops-mini:$GITHUB_SHA" "$image"
+          docker push "$image"
+          repository=${image%:*}
+          digest_ref=$(docker inspect --format '{{json .RepoDigests}}' "$image" |
+            jq -er --arg prefix "$repository@" 'map(select(startswith($prefix))) | first')
+          echo "image=$digest_ref" >> "$GITHUB_OUTPUT"
+
+  staging:
+    needs: publish
+    if: vars.DEPLOY_STAGING == 'true'
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency:
+      group: devops-mini-staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure cluster access
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+        run: |
+          umask 077
+          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/mini.kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/mini.kubeconfig" >> "$GITHUB_ENV"
+      - name: Roll out tested digest
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+        run: bash scripts/deploy.sh "$IMAGE"
+      - run: python3 scripts/verify.py "$GITHUB_SHA"

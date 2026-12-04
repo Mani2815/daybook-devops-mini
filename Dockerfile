@@ -1,0 +1,8 @@
+FROM python:3.13-alpine
+WORKDIR /app
+COPY app.py database.py board.html ./
+ARG REVISION=local
+ENV REVISION=$REVISION PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER 65532:65532
+EXPOSE 8080
+CMD ["python", "app.py"]
